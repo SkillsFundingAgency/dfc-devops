@@ -86,41 +86,47 @@ foreach ($Index in $IndexConfiguration) {
 
     # index exists
     Write-Verbose "Checking index $($Index.name)"
-    $ExistingFieldNames = $ExistingIndex.fields.name
     $UpdateIndex = $false
-    $UpdatedFields = @()
 
-    foreach ($i in $ExistingIndex.fields) {
-        $UpdatedFields += @{
-            name = $i.name
-            type = $i.type
-            key = $i.key
-            searchable = $i.searchable
-            filterable = $i.filterable
-            retrievable = $i.retrievable
-            sortable = $i.sortable
-            facetable = $i.facetable
-            indexAnalyzer = $i.indexAnalyzer
-            searchAnalyzer = $i.searchAnalyzer
-            analyzer = $i.analyzer
-        }
+foreach ($i in $Index.fields) {
+    $ExistingField = $ExistingIndex.fields |
+        Where-Object { $_.name -ceq $i.name }
+
+    if (!$ExistingField) {
+        Write-Host "Adding field $($i.name)"
+        $ExistingIndex.fields += $i
+        $UpdateIndex = $true
+        continue
     }
 
-    foreach ($i in $Index.fields) {
-        if ($i.name -notin $ExistingFieldNames) {
-            Write-Verbose "Adding $i"
-            $UpdateIndex = $true
-            $UpdatedFields += $i
-        }
-    }
+    foreach ($Property in $i.PSObject.Properties) {
+        $Name = $Property.Name
 
-    if ($UpdateIndex) {
-        Write-Host "Updating index $($Index.name)"
-        $UpdatedIndex = @{
-            fields = $UpdatedFields
+        $OldValue = ConvertTo-Json -InputObject $ExistingField.$Name -Depth 100 -Compress
+        $NewValue = ConvertTo-Json -InputObject $Property.Value -Depth 100 -Compress
+
+        if ($OldValue -cne $NewValue) {
+            if ($Name -in @('retrievable', 'searchAnalyzer', 'synonymMaps')) {
+                Write-Host "Updating $($i.name).$Name"
+                $ExistingField.$Name = $Property.Value
+                $UpdateIndex = $true
+            }
+            else {
+                throw "Field $($i.name): change to $Name requires review or an index rebuild."
+            }
         }
-        ApiRequest -Method PUT -Url "$Url/$($Index.name)" -ApiKey $SearchResourceKeys.PrimaryKey -Body $UpdatedIndex -ApiVersion $apiVersion
     }
+}
+
+if ($UpdateIndex) {
+    Write-Host "Updating index $($Index.name)"
+
+    $ExistingIndex.PSObject.Properties.Remove('@odata.etag')
+    $ExistingIndex.PSObject.Properties.Remove('@odata.context')
+
+    ApiRequest -Method PUT -Url "$Url/$($Index.name)" -ApiKey $SearchResourceKeys.PrimaryKey -Body $ExistingIndex -ApiVersion $apiVersion
+}
+
 
 }
 
